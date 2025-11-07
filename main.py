@@ -11,6 +11,7 @@ import datetime
 import dotenv
 import logging
 import mimetypes
+import os
 import pathlib
 import signal
 import socket
@@ -24,22 +25,33 @@ from pymongo.errors import PyMongoError, ConnectionFailure
 from threading import Thread
 
 
-config = dotenv.dotenv_values(".env")
+# ======================================================  CONFIG  ======================================================
 
 
-HTTP_HOST = config["HTTP_HOST"]
-HTTP_PORT = int(config["HTTP_PORT"])
-BASE_HTML_PATH = pathlib.Path(__file__).parent / "html"
-BASE_ASSETS_PATH = pathlib.Path(__file__).parent / "html" / "assets"
-
-SOCKET_HOST = config["SOCKET_HOST"]
-SOCKET_PORT = int(config["SOCKET_PORT"])
-SOCKET_CHUNK_SIZE = int(config["SOCKET_CHUNK_SIZE"])
-SOCKET_MAX_WORKERS = int(config["SOCKET_MAX_WORKERS"])
-
-MONGODB_URI = config['MONGODB_URI']
-MONGODB_DBNAME = config['MONGODB_DBNAME']
-MONGODB_SELECT_TIMEOUT = int(config['MONGODB_SELECT_TIMEOUT'])
+dotenv_config = dotenv.dotenv_values(".env")
+config: dict[str, str | int | pathlib.Path] = {
+    "base_html_path": pathlib.Path(__file__).parent / "html",
+    "base_assets_path": pathlib.Path(__file__).parent / "html" / "assets",
+    "http_host": os.getenv('HTTP_HOST', default=dotenv_config["HTTP_HOST"]),
+    "http_port": int(os.getenv('HTTP_PORT', default=dotenv_config["HTTP_PORT"])),
+    "socket_host": os.getenv('SOCKET_HOST', default=dotenv_config["SOCKET_HOST"]),
+    "socket_port": int(os.getenv('SOCKET_PORT', default=dotenv_config["SOCKET_PORT"])),
+    "socket_chunk_size": int(os.getenv('SOCKET_CHUNK_SIZE', default=dotenv_config["SOCKET_CHUNK_SIZE"])),
+    "socket_max_workers": int(os.getenv('SOCKET_MAX_WORKERS', default=dotenv_config["SOCKET_MAX_WORKERS"])),
+    "mongodb_uri": os.getenv(
+        'MONGODB_URI',
+        default="{schema}://{username}:{password}@{host}{port}/?authSource={authsource}".format(
+            schema=dotenv_config['MONGODB_SCHEMA'],
+            username=dotenv_config['MONGODB_USERNAME'],
+            password=dotenv_config['MONGODB_PASSWORD'],
+            host=dotenv_config['MONGODB_HOST'],
+            port=":{port}".format(port=int(dotenv_config['MONGODB_PORT'])) if dotenv_config['MONGODB_PORT'] else '',
+            authsource=dotenv_config['MONGODB_AUTHSOURCE'],
+        ),
+    ),
+    "mongodb_dbname": os.getenv('MONGODB_DBNAME', default=dotenv_config['MONGODB_DBNAME']),
+    "mongodb_select_timeout": int(os.getenv('MONGODB_SELECT_TIMEOUT', default=dotenv_config['MONGODB_SELECT_TIMEOUT'])),
+}
 
 # ==================================================  MONGO DB WRITER  =================================================
 
@@ -53,12 +65,12 @@ def write_data_to_db(data: dict[str, str]) -> None:
     logger = logging.getLogger("mongodb.writer")
 
     try:
-        with MongoClient(MONGODB_URI, serverSelectionTimeoutMS=MONGODB_SELECT_TIMEOUT) as client:
+        with MongoClient(config["mongodb_uri"], serverSelectionTimeoutMS=config["mongodb_select_timeout"]) as client:
             # Connection check
             client.admin.command("ping")
             logger.info("Connection to MongoDB established")
 
-            db = client[MONGODB_DBNAME]
+            db = client[config["mongodb_dbname"]]
             collection = db["messages"]
 
             # Add datetime to the data
@@ -106,7 +118,7 @@ class HttpHandler(BaseHTTPRequestHandler):
                 # Send data to UDP Server
                 try:
                     client_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                    client_socket.sendto(data, (SOCKET_HOST, SOCKET_PORT))
+                    client_socket.sendto(data, (config["socket_host"], config["socket_port"]))
                     client_socket.close()
                 except socket.error as e:
                     self.log_error(f"Failed to send data to UDP Server: {e}")
@@ -130,7 +142,7 @@ class HttpHandler(BaseHTTPRequestHandler):
             case "/message":
                 self.send_html_file('message.html')
             case _:
-                asset_file = BASE_ASSETS_PATH.joinpath(route[1:])
+                asset_file = config["base_assets_path"].joinpath(route[1:])
                 if asset_file.exists():
                     self.send_static(asset_file)
                 else:
@@ -146,7 +158,7 @@ class HttpHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-type', 'text/html')
         self.end_headers()
-        with open(BASE_HTML_PATH / filename, 'rb') as fd:
+        with open(config["base_html_path"] / filename, 'rb') as fd:
             self.wfile.write(fd.read())
 
     def send_static(self, filename: pathlib.Path) -> None:
@@ -180,7 +192,7 @@ def run_http_server(stop_event: Event, ready_queue: Queue) -> None:  # noqa
     logger_init(name=__name__)
     logger = logging.getLogger("http.server")
 
-    httpd = ThreadingHTTPServer((HTTP_HOST, HTTP_PORT), HttpHandler)  # noqa
+    httpd = ThreadingHTTPServer((config["http_host"], config["http_port"]), HttpHandler)  # noqa
     bind_host, bind_port = httpd.server_address  # type: ignore[assignment]
     logger.info(f"HTTP Server started on http://{bind_host}:{bind_port}")
     ready_queue.put((bind_host, bind_port))
@@ -258,16 +270,16 @@ def run_udp_server(stop_event: Event, ready_queue: Queue) -> None:  # noqa
         try:
             # Don’t block for too long — so we have a chance to check the stop_event
             socketd.settimeout(0.5)
-            socketd.bind((SOCKET_HOST, SOCKET_PORT))
+            socketd.bind((config["socket_host"], config["socket_port"]))
             bind_host, bind_port = socketd.getsockname()
             logger.info(f"UDP Server started on udp://{bind_host}:{bind_port}/")
             ready_queue.put((bind_host, bind_port))
 
             # Thread pool for message processing
-            with ThreadPoolExecutor(max_workers=SOCKET_MAX_WORKERS, thread_name_prefix="udp-worker") as pool:
+            with ThreadPoolExecutor(max_workers=config["socket_max_workers"], thread_name_prefix="udp-worker") as pool:
                 while not stop_event.is_set():
                     try:
-                        data, addr = socketd.recvfrom(SOCKET_CHUNK_SIZE)
+                        data, addr = socketd.recvfrom(config["socket_chunk_size"])
                     except socket.timeout:
                         # Proceed to checking the stop_event
                         continue

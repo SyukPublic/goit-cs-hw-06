@@ -1,0 +1,41 @@
+version: '3.9'
+
+services:
+  mongodb:
+    image: mongo:latest
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGODB_USERNAME}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGODB_PASSWORD}
+      MONGO_INITDB_DATABASE: ${MONGODB_DBNAME}
+    ports:
+      - "${HOST_MONGODB_PORT}:${MONGODB_PORT}"
+    volumes:
+      - ./storage:/data/db
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet -u \"$MONGODB_USERNAME\" -p \"$MONGODB_PASSWORD\" --authenticationDatabase ${MONGODB_AUTHSOURCE} --eval \"db.adminCommand('ping').ok\" | grep 1"
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 25s
+  app:
+    build: .
+    ports:
+      - "${HOST_HTTP_PORT}:${HTTP_PORT}"
+    environment:
+      HTTP_HOST: ${HTTP_HOST}
+      HTTP_PORT: ${HTTP_PORT}
+      SOCKET_HOST: ${SOCKET_HOST}
+      SOCKET_PORT: ${SOCKET_PORT}
+      SOCKET_CHUNK_SIZE: ${SOCKET_CHUNK_SIZE}
+      SOCKET_MAX_WORKERS: ${SOCKET_MAX_WORKERS}
+      MONGODB_URI: "${MONGODB_SCHEMA}://${MONGODB_USERNAME}:${MONGODB_PASSWORD}@mongodb:${MONGODB_PORT}/?authSource=${MONGODB_AUTHSOURCE}"
+      MONGODB_DBNAME: ${MONGODB_DBNAME}
+      MONGODB_SELECT_TIMEOUT: ${MONGODB_SELECT_TIMEOUT}
+    depends_on:
+      mongodb:
+        condition: service_healthy
